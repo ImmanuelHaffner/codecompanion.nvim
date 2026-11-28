@@ -185,4 +185,45 @@ T["Reasoning folds"]["preserves earlier folds when adding a new reasoning fold"]
   )
 end
 
+-- FORK(reasoning-fold-heading)
+T["Reasoning folds"]["include_heading folds the heading and leaves the blank line before Response"] = function()
+  local res = child.lua([[
+    h.teardown_chat_buffer()
+    local cfg = vim.deepcopy(config)
+    cfg.display.chat.reasoning_fold = { include_heading = true }
+    _G.chat = h.setup_chat_buffer(cfg)
+
+    _G.chat:add_buf_message({ role = "llm", content = "line one\nline two" }, { type = _G.MT.REASONING_MESSAGE })
+    _G.chat:add_buf_message({ role = "llm", content = "the answer" }, { type = _G.MT.LLM_MESSAGE })
+    vim.wait(200, function() return false end)
+
+    local bufnr = _G.chat.bufnr
+    local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, true)
+    local heading, response
+    for i, l in ipairs(lines) do
+      if l == "### Reasoning" then heading = i end
+      if l == "### Response" then response = i end
+    end
+
+    local folds = require("codecompanion.interactions.chat.ui.folds")
+    local entry = folds.fold_summaries[bufnr][heading - 1]
+    return {
+      fold_start = vim.fn.foldclosed(heading),
+      fold_end = vim.fn.foldclosedend(heading),
+      blank_open = vim.fn.foldclosed(response - 1),
+      response = response,
+      heading = entry and entry.heading,
+      text = entry and folds._format_fold_text(entry.content, entry.type, { heading = entry.heading }),
+    }
+  ]])
+
+  h.eq(res.fold_start ~= -1, true, "Expected the fold to start on the heading")
+  h.eq(res.fold_end, res.response - 2, "Expected the fold to end on the last reasoning line")
+  h.eq(res.blank_open, -1, "Expected the blank line before Response to stay unfolded")
+  h.eq(res.heading, "Reasoning")
+  h.eq(res.text[2][1], "Reasoning")
+  h.eq(res.text[2][2], { "@markup.heading.3.markdown", "RenderMarkdownH3Bg" })
+end
+-- /FORK(reasoning-fold-heading)
+
 return T

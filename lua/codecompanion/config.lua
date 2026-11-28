@@ -1392,6 +1392,19 @@ The user is working on a %s machine. Please respond with system specific command
       show_context = true, -- Show context that you've shared with the LLM in the chat buffer?
 
       fold_reasoning = true, -- Fold the reasoning content in the chat buffer?
+      -- FORK(reasoning-fold-heading)
+      reasoning_fold = {
+        -- Fold from the `### Reasoning` heading itself, ending before the blank line above `### Response`? By default
+        -- the fold starts below the heading and takes that blank line with it
+        include_heading = false,
+        -- How a closed fold draws the heading it covers. The defaults copy render-markdown.nvim's default `h3`
+        heading = {
+          icon = "  󰲥 ", -- Overlaid on `### `, so padded to the marker's width
+          foreground = "RenderMarkdownH3", -- The icon's highlight
+          background = "RenderMarkdownH3Bg", -- Filled to the window's edge; false leaves the rest to 'fillchars'
+        },
+      },
+      -- /FORK(reasoning-fold-heading)
       show_reasoning = true, -- Show reasoning content in the chat buffer?
 
       show_settings = false, -- Show an LLM's settings at the top of the chat buffer?

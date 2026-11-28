@@ -13,7 +13,7 @@ local CONSTANTS = {
 }
 
 -- Unified fold summaries storage
----@type table<number, table<number, { content: string, type: "tool"|"context"|"reasoning" }>>
+---@type table<number, table<number, { content: string, type: "tool"|"context"|"reasoning", heading?: string }>>
 Folds.fold_summaries = {}
 
 -- Folds requested while the buffer had no window, keyed by buffer and then by
@@ -24,6 +24,7 @@ Folds.pending = {}
 ---@class CodeCompanion.Chat.UI.FoldConfig
 ---@field type "tool"|"context"|"reasoning"
 ---@field content string
+---@field heading? string FORK(reasoning-fold-heading): a reasoning fold's heading text, when the fold covers it
 ---@field success_keywords? string[]
 ---@field failure_keywords? string[]
 
@@ -94,7 +95,7 @@ function Folds.fold_text()
   end
   -- /FORK(mcphub-exec)
 
-  return Folds._format_fold_text(fold_data.content, fold_data.type)
+  return Folds._format_fold_text(fold_data.content, fold_data.type, { heading = fold_data.heading })
 end
 
 ---Format fold text based on type
@@ -131,11 +132,57 @@ function Folds._format_fold_text(content, fold_type, opts)
       table.insert(chunks, { content, "CodeCompanionChatContext" })
     end
   elseif fold_type == "reasoning" then
+    -- FORK(reasoning-fold-heading)
+    if opts.heading then
+      return Folds._reasoning_heading_chunks(opts.heading, content)
+    end
+    -- /FORK(reasoning-fold-heading)
     table.insert(chunks, { content, "CodeCompanionChatFold" })
   end
 
   return chunks
 end
+
+-- FORK(reasoning-fold-heading)
+---Fold text for a reasoning fold that covers its own heading. A closed fold hides the extmarks a markdown renderer
+---put on the heading, so the heading is redrawn here as render-markdown.nvim draws an `h3`, after the configured style
+---@param heading string The heading's text, without its marker
+---@param summary string
+---@return table[]
+function Folds._reasoning_heading_chunks(heading, summary)
+  local style = config.display.chat.reasoning_fold.heading
+  local bg = style.background or nil
+
+  ---@param group? string
+  ---@return string|string[]
+  local function hl(group)
+    return bg and { group, bg } or group
+  end
+
+  local chunks = {}
+  if style.icon and style.icon ~= "" then
+    table.insert(chunks, { style.icon, style.foreground and hl(style.foreground) or bg })
+  end
+  table.insert(chunks, { heading, hl("@markup.heading.3.markdown") })
+  table.insert(chunks, { summary, hl("CodeCompanionChatFold") })
+
+  -- The rest of a fold line is filled with 'fillchars' in `Folded`, so extend the background to the window's edge
+  -- explicitly, as the renderer's `hl_eol` would
+  if bg then
+    local used = 0
+    for _, chunk in ipairs(chunks) do
+      used = used + vim.fn.strdisplaywidth(chunk[1])
+    end
+    local info = vim.fn.getwininfo(api.nvim_get_current_win())[1]
+    local fill = info and (info.width - info.textoff - used) or 0
+    if fill > 0 then
+      table.insert(chunks, { string.rep(" ", fill), bg })
+    end
+  end
+
+  return chunks
+end
+-- /FORK(reasoning-fold-heading)
 
 ---Delete a fold exactly at the specified line, without affecting outer folds
 ---@param bufnr number
@@ -189,6 +236,7 @@ function Folds:_create(bufnr, start_row, end_row, fold_config)
   self.fold_summaries[bufnr][start_row] = {
     content = fold_config.content,
     type = fold_config.type,
+    heading = fold_config.heading, -- FORK(reasoning-fold-heading)
   }
 
   -- Only add inline extmarks for tool/context. Reasoning gets no extmarks.
@@ -360,6 +408,20 @@ function Folds:create_reasoning_fold(chat, start_row, end_row)
   local fold_start = range + 1
   local fold_end = math.max(fold_start, er - 1)
 
+  -- FORK(reasoning-fold-heading): fold from the heading itself and end on the last non-blank row, so the blank line
+  -- above `### Response` stays visible below the closed fold, which then redraws the heading
+  local heading
+  if config.display.chat.reasoning_fold.include_heading then
+    local lines = api.nvim_buf_get_lines(bufnr, range, er, false)
+    fold_start = range
+    fold_end = range + #lines - 1
+    while fold_end > fold_start and lines[fold_end - range + 1]:match("^%s*$") do
+      fold_end = fold_end - 1
+    end
+    heading = (lines[1] or ""):gsub("^#+%s*", "")
+  end
+  -- /FORK(reasoning-fold-heading)
+
   -- Don't fold if there's no content to fold
   if fold_start >= fold_end then
     return
@@ -368,6 +430,7 @@ function Folds:create_reasoning_fold(chat, start_row, end_row)
   self:recreate(bufnr, fold_start, fold_end, {
     type = "reasoning",
     content = summary_text,
+    heading = heading, -- FORK(reasoning-fold-heading)
   })
 end
 

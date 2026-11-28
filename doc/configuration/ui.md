@@ -146,6 +146,25 @@ require("codecompanion").setup({
 })
 ```
 
+By default the fold starts below the heading and takes the blank line above `### Response` with it. With `include_heading`, the fold starts on the heading itself and ends on the last line of reasoning, leaving that blank line visible. A closed fold hides whatever a markdown renderer drew on the heading, so the fold redraws it; the defaults copy [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)'s default `h3`:
+
+```lua
+require("codecompanion").setup({
+  display = {
+    chat = {
+      reasoning_fold = {
+        include_heading = true,
+        heading = {
+          icon = "  󰲥 ", -- Overlaid on `### `, so padded to the marker's width
+          foreground = "RenderMarkdownH3",
+          background = "RenderMarkdownH3Bg", -- false to stop at the text
+        },
+      },
+    },
+  },
+})
+```
+
 ## Roles
 
 The chat buffer places user and LLM responses under a `H2` header. These can be customized in the configuration:
