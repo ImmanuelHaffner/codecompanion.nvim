@@ -407,6 +407,39 @@ T["cmds_pertab"]["close_last_chat skips chats in another tab"] = function()
   h.eq(true, child.lua_get("_G.tab1_chat ~= nil and _G.tab1_chat.ui:is_visible()"))
 end
 
+T["cmds_pertab"]["Toggle in another tab opens a chat there and leaves the first tab's alone"] = function()
+  child.lua([[
+    vim.cmd("CodeCompanionChat")
+    _G.tab1_chat = require('codecompanion').last_chat()
+    vim.cmd("tabnew")
+    _G.tab2 = vim.api.nvim_get_current_tabpage()
+    vim.cmd("CodeCompanionChat Toggle")
+  ]])
+
+  h.eq(true, child.lua_get("_G.tab1_chat.ui:is_visible_non_curtab()"))
+  h.eq(true, child.lua_get("vim.api.nvim_get_current_tabpage() == _G.tab2"))
+  h.eq("codecompanion", child.lua_get("vim.bo.filetype"))
+  h.eq(true, child.lua_get("vim.api.nvim_get_current_buf() ~= _G.tab1_chat.bufnr"))
+end
+
+T["cmds_pertab"]["Toggle hides and restores the chat of the current tab only"] = function()
+  child.lua([[
+    vim.cmd("CodeCompanionChat")
+    _G.tab1_chat = require('codecompanion').last_chat()
+    vim.cmd("tabnew")
+    require('codecompanion').chat()
+    _G.tab2_chat = require('codecompanion').last_chat()
+    vim.cmd("wincmd p")
+    vim.cmd("CodeCompanionChat Toggle")
+    _G.hidden = not _G.tab2_chat.ui:is_visible()
+    vim.cmd("CodeCompanionChat Toggle")
+  ]])
+
+  h.eq(true, child.lua_get("_G.hidden"))
+  h.eq(true, child.lua_get("_G.tab1_chat.ui:is_visible_non_curtab()"))
+  h.eq(true, child.lua_get("_G.tab2_chat.ui:is_visible() and not _G.tab2_chat.ui:is_visible_non_curtab()"))
+end
+
 T["cmds_pertab"]["sticky is disabled and warned when pertab is also enabled"] = function()
   child.lua([[
     -- Re-run setup with both sticky and pertab on; capture log warnings

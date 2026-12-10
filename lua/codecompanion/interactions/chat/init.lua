@@ -237,6 +237,12 @@ end
 ---@diagnostic disable-next-line: missing-fields
 local last_chat = {}
 
+-- FORK(pertab-toggle): with `pertab`, each tab toggles a chat of its own
+---The chat each tab used last, by tabpage handle
+---@type table<number, CodeCompanion.Chat>
+local tab_last_chat = {}
+-- /FORK(pertab-toggle)
+
 ---Set the autocmds for the chat buffer
 ---@param chat CodeCompanion.Chat
 ---@return nil
@@ -249,6 +255,7 @@ local function set_autocmds(chat)
     desc = "Log the most recent chat buffer",
     callback = function()
       last_chat = chat
+      tab_last_chat[api.nvim_get_current_tabpage()] = chat -- FORK(pertab-toggle)
     end,
   })
 
@@ -702,6 +709,7 @@ function Chat.new(args)
 
   if not self.hidden then
     last_chat = self
+    tab_last_chat[api.nvim_get_current_tabpage()] = self -- FORK(pertab-toggle)
   end
 
   load_tools(self, args)
@@ -1867,6 +1875,13 @@ function Chat:close()
   if last_chat and last_chat.bufnr == self.bufnr then
     last_chat = nil
   end
+  -- FORK(pertab-toggle)
+  for tab, chat in pairs(tab_last_chat) do
+    if chat.bufnr == self.bufnr then
+      tab_last_chat[tab] = nil
+    end
+  end
+  -- /FORK(pertab-toggle)
 
   utils.fire("ChatClosed", { bufnr = self.bufnr, id = self.id })
   utils.fire("ChatAdapter", { bufnr = self.bufnr, id = self.id, adapter = nil })
@@ -2258,6 +2273,50 @@ function Chat.is_visible()
   return chat ~= nil and chat.ui:is_visible()
 end
 
+-- FORK(pertab-toggle)
+---The chat Toggle acts on in the current tab under `pertab`: one shown in this tab, else the hidden chat this
+---tab used last, else the hidden chat used last anywhere. A chat shown in another tab is never a candidate, so
+---toggling neither steals it nor jumps to its tab
+---@return CodeCompanion.Chat|nil chat nil when no chat qualifies
+---@return boolean shown whether the chat is shown in the current tab
+local function pertab_toggle_target()
+  local tab = api.nvim_get_current_tabpage()
+
+  local shown = {}
+  for _, winnr in ipairs(api.nvim_tabpage_list_wins(tab)) do
+    local chat = chats[api.nvim_win_get_buf(winnr)]
+    if chat then
+      shown[chat.bufnr] = chat
+    end
+  end
+
+  local candidates = {}
+  for _, chat in ipairs({ tab_last_chat[tab] or false, last_chat or false }) do
+    -- `last_chat` starts out as an empty table, and either may name a chat closed since
+    if chat and chats[chat.bufnr] == chat then
+      table.insert(candidates, chat)
+    end
+  end
+
+  if next(shown) then
+    for _, chat in ipairs(candidates) do
+      if shown[chat.bufnr] then
+        return chat, true
+      end
+    end
+    local _, chat = next(shown)
+    return chat, true
+  end
+
+  for _, chat in ipairs(candidates) do
+    if not chat.ui:is_visible() then
+      return chat, false
+    end
+  end
+  return nil, false
+end
+-- /FORK(pertab-toggle)
+
 ---Toggle the chat buffer
 ---@param args? { params?: table, window_opts?: table, context?: table }
 ---@return CodeCompanion.Chat|nil
@@ -2265,7 +2324,18 @@ function Chat.toggle(args)
   args = args or {}
   local window_opts = args.window_opts
 
-  local chat = Chat.last_chat()
+  -- FORK(pertab-toggle)
+  local chat
+  if config.display.chat.window.pertab then
+    local shown
+    chat, shown = pertab_toggle_target()
+    if shown then
+      return chat.ui:hide()
+    end
+  else
+    chat = Chat.last_chat()
+  end
+  -- /FORK(pertab-toggle)
   if not chat then
     local chat_opts = { buffer_context = args.context } --[[@as CodeCompanion.ChatArgs]]
     if window_opts then
