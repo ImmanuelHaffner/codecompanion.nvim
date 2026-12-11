@@ -10,7 +10,38 @@ local CONSTANTS = {
   NS_FOLD_TOOLS = api.nvim_create_namespace("CodeCompanion-tool_fold_marks"),
   NS_FOLD_CONTEXT = api.nvim_create_namespace("CodeCompanion-context_fold_marks"),
   NS_FOLD_REASONING = api.nvim_create_namespace("CodeCompanion-reasoning_fold_marks"),
+  NS_FOLD_RANGES = api.nvim_create_namespace("CodeCompanion-fold_ranges"), -- FORK(fold-restore)
 }
+
+-- FORK(fold-restore)
+---Drop the range marks of the folds that start on `row`
+---@param bufnr number
+---@param row number (0-based)
+local function clear_range_marks(bufnr, row)
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(bufnr, CONSTANTS.NS_FOLD_RANGES, { row, 0 }, { row, -1 }, {})) do
+    api.nvim_buf_del_extmark(bufnr, CONSTANTS.NS_FOLD_RANGES, mark[1])
+  end
+end
+
+---Rebuild the folds of a chat window that has left `manual`, whatever switched it
+local function watch_foldmethod()
+  local group = api.nvim_create_augroup("codecompanion.folds", { clear = true })
+  local function restore_current()
+    local winnr = api.nvim_get_current_win()
+    if vim.wo[winnr].foldmethod ~= "manual" and vim.bo[api.nvim_win_get_buf(winnr)].filetype == "codecompanion" then
+      Folds:_restore(winnr)
+    end
+  end
+  local desc = "Rebuild the folds of a CodeCompanion chat window that left manual folding"
+  api.nvim_create_autocmd(
+    "OptionSet",
+    { group = group, pattern = "foldmethod", desc = desc, callback = restore_current }
+  )
+  -- An option set from another autocmd, such as a project's DirChanged hook run on entering the window, fires no
+  -- OptionSet, since autocmds do not nest
+  api.nvim_create_autocmd({ "DirChanged", "WinEnter" }, { group = group, desc = desc, callback = restore_current })
+end
+-- /FORK(fold-restore)
 
 -- Unified fold summaries storage
 ---@type table<number, table<number, { content: string, type: "tool"|"context"|"reasoning", heading?: string }>>
@@ -32,11 +63,13 @@ Folds.pending = {}
 ---@param winnr number
 function Folds:setup(winnr)
   if winnr and api.nvim_win_is_valid(winnr) then
-    api.nvim_win_call(winnr, function()
-      if vim.wo.foldmethod ~= "manual" then
-        vim.wo.foldmethod = "manual"
-      end
-    end)
+    -- FORK(fold-restore): leaving `manual` deletes every fold, so a window that arrives with another method, as a
+    -- new window inheriting the global value does, gets the chat's folds rebuilt rather than merely switched back
+    watch_foldmethod()
+    if vim.wo[winnr].foldmethod ~= "manual" then
+      self:_restore(winnr)
+    end
+    -- /FORK(fold-restore)
     api.nvim_set_option_value(
       "foldtext",
       'v:lua.require("codecompanion.interactions.chat.ui.folds").fold_text()',
@@ -45,6 +78,35 @@ function Folds:setup(winnr)
     self:_flush_pending(winnr)
   end
 end
+
+-- FORK(fold-restore)
+---Return a chat window to manual folding and recreate every fold its range marks record
+---@param winnr number
+---@return nil
+function Folds:_restore(winnr)
+  local bufnr = api.nvim_win_get_buf(winnr)
+  local marks = api.nvim_buf_get_extmarks(bufnr, CONSTANTS.NS_FOLD_RANGES, 0, -1, { details = true })
+  -- The marks include the folds still pending, which are created here instead
+  self.pending[bufnr] = nil
+
+  api.nvim_win_call(winnr, function()
+    vim.wo.foldmethod = "manual"
+    -- Switching back keeps the folds the other method made, such as those of `{{{` markers in a reply
+    vim.cmd("noautocmd normal! zE")
+    for _, mark in ipairs(marks) do
+      local start_row, details = mark[2], mark[4]
+      if details.invalid or details.end_row <= start_row then
+        api.nvim_buf_del_extmark(bufnr, CONSTANTS.NS_FOLD_RANGES, mark[1])
+      else
+        local ok, err = pcall(vim.cmd, string.format("%d,%dfold", start_row + 1, details.end_row + 1))
+        if not ok then
+          log:trace("[Folds] Failed to restore fold: %s", err)
+        end
+      end
+    end
+  end)
+end
+-- /FORK(fold-restore)
 
 ---Create the folds that were requested while the buffer was not displayed
 ---@param winnr number The window now displaying the buffer
@@ -217,6 +279,7 @@ function Folds:_delete(bufnr, line)
       if Folds.fold_summaries[bufnr] then
         Folds.fold_summaries[bufnr][line] = nil
       end
+      clear_range_marks(bufnr, line) -- FORK(fold-restore)
     end)
   end)
 end
@@ -254,6 +317,15 @@ function Folds:_create(bufnr, start_row, end_row, fold_config)
       priority = 200,
     })
   end
+
+  -- FORK(fold-restore): a range mark moves with the text, so the fold can be rebuilt where it now is
+  clear_range_marks(bufnr, start_row)
+  api.nvim_buf_set_extmark(bufnr, CONSTANTS.NS_FOLD_RANGES, start_row, 0, {
+    end_row = end_row,
+    end_col = 0,
+    invalidate = true,
+  })
+  -- /FORK(fold-restore)
 
   -- Folds belong to a window. `nvim_buf_call` on a buffer that is displayed
   -- nowhere runs in a temporary window which is discarded immediately after, so
@@ -445,6 +517,7 @@ function Folds:cleanup(bufnr)
   api.nvim_buf_clear_namespace(bufnr, CONSTANTS.NS_FOLD_TOOLS, 0, -1)
   api.nvim_buf_clear_namespace(bufnr, CONSTANTS.NS_FOLD_CONTEXT, 0, -1)
   api.nvim_buf_clear_namespace(bufnr, CONSTANTS.NS_FOLD_REASONING, 0, -1)
+  api.nvim_buf_clear_namespace(bufnr, CONSTANTS.NS_FOLD_RANGES, 0, -1) -- FORK(fold-restore)
 end
 
 return Folds

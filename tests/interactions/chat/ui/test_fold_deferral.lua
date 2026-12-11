@@ -154,4 +154,63 @@ T["Folds"]["recreating a fold fires no ModeChanged for a user in Insert mode"] =
   h.eq(2, result.foldclosed)
 end
 
+T["Folds"]["a chat window set to another foldmethod gets its folds back where the text moved"] = function()
+  local result = child.lua_get([[(function()
+    local bufnr = _G.scratch()
+    vim.bo[bufnr].filetype = 'codecompanion'
+    local winnr = _G.display(bufnr)
+    folds:setup(winnr)
+    folds:create_tool_fold(bufnr, 1, 5, 'Tool output')
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { 'above', 'above' })
+
+    -- As a DirChanged hook does when the chat window is entered
+    vim.opt.foldmethod = 'marker'
+
+    return { foldmethod = vim.wo[winnr].foldmethod, foldclosed = vim.fn.foldclosed(5) }
+  end)()]])
+
+  h.eq("manual", result.foldmethod)
+  h.eq(4, result.foldclosed)
+end
+
+T["Folds"]["a chat window entered through a DirChanged hook that sets foldmethod keeps its folds"] = function()
+  local result = child.lua_get([[(function()
+    local bufnr = _G.scratch()
+    vim.bo[bufnr].filetype = 'codecompanion'
+    local code = vim.api.nvim_get_current_win()
+    local winnr = _G.display(bufnr)
+    folds:setup(winnr)
+    folds:create_tool_fold(bufnr, 1, 5, 'Tool output')
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, 'p')
+    vim.cmd('lcd ' .. vim.fn.fnameescape(dir))
+
+    -- Set from inside another autocmd, so no OptionSet fires
+    vim.api.nvim_create_autocmd('DirChanged', { callback = function() vim.opt.foldmethod = 'marker' end })
+    vim.api.nvim_set_current_win(code)
+    vim.api.nvim_set_current_win(winnr)
+
+    return { foldmethod = vim.wo[winnr].foldmethod, foldclosed = vim.fn.foldclosed(3) }
+  end)()]])
+
+  h.eq("manual", result.foldmethod)
+  h.eq(2, result.foldclosed)
+end
+
+T["Folds"]["a fold deleted before the foldmethod changes is NOT rebuilt"] = function()
+  local foldlevel = child.lua_get([[(function()
+    local bufnr = _G.scratch()
+    vim.bo[bufnr].filetype = 'codecompanion'
+    folds:setup(_G.display(bufnr))
+    folds:create_tool_fold(bufnr, 1, 5, 'Tool output')
+    folds:_delete(bufnr, 1)
+
+    vim.opt.foldmethod = 'marker'
+
+    return vim.fn.foldlevel(3)
+  end)()]])
+
+  h.eq(0, foldlevel)
+end
+
 return T
