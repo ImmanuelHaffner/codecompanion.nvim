@@ -1139,4 +1139,60 @@ T["Chat"]["inject"]["is injected after tool results in auto-submit flow"] = func
   h.eq("Tool result: file contents here", result.second_last_content)
 end
 
+-- FORK(turn-ended)
+T["Chat"]["turn ended"] = new_set({
+  hooks = {
+    pre_case = function()
+      -- `send_to_llm` submits an empty buffer, which returns before the turn is marked active.
+      child.lua([[
+        chat._is_turn_active = true
+        _G.turns = {}
+        vim.api.nvim_create_autocmd("User", {
+          pattern = { "CodeCompanionChatTurnEnded", "CodeCompanionChatDone" },
+          callback = function(args)
+            table.insert(_G.turns, { args.match:sub(#"CodeCompanion" + 1), args.data.status })
+          end,
+        })
+      ]])
+    end,
+  },
+})
+
+T["Chat"]["turn ended"]["fires once a reply finishes, before ChatDone"] = function()
+  child.lua([[h.send_to_llm(chat, "All done")]])
+  h.eq({ { "ChatTurnEnded", "success" }, { "ChatDone" } }, child.lua_get([[_G.turns]]))
+end
+
+T["Chat"]["turn ended"]["fires when tools finish without auto-submitting"] = function()
+  -- What `Tools:reset({ auto_submit = false })` calls once a rejected tool leaves nothing to submit.
+  child.lua([[
+    chat.status = "success"
+    chat:tools_done({ auto_submit = false })
+  ]])
+  h.eq({ { "ChatTurnEnded", "success" } }, child.lua_get([[_G.turns]]))
+  h.eq(false, child.lua_get([[chat._is_turn_active]]))
+end
+
+T["Chat"]["turn ended"]["does not fire while tools auto-submit their results"] = function()
+  child.lua([[chat:tools_done({ auto_submit = true })]])
+  h.eq({}, child.lua_get([[_G.turns]]))
+  h.eq(true, child.lua_get([[chat._is_turn_active]]))
+end
+
+T["Chat"]["turn ended"]["fires once for a stop while tools run, which fires no ChatDone"] = function()
+  child.lua([[
+    chat.tool_orchestrator = {
+      cancel = function()
+        chat:tools_done({ auto_submit = false })
+      end,
+    }
+    chat:stop()
+    -- Let the `Chat:done` that `stop` schedules run.
+    vim.wait(50)
+  ]])
+  -- The tools' reset clears the status, so the scheduled `Chat:done` returns before `Chat:finish`.
+  h.eq({ { "ChatTurnEnded", "cancelling" } }, child.lua_get([[_G.turns]]))
+end
+-- /FORK(turn-ended)
+
 return T

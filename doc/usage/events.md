@@ -21,6 +21,7 @@ The events that are fired from within the plugin are:
 - `CodeCompanionChatHidden` - Fired after a chat has been hidden
 - `CodeCompanionChatSubmitted` - Fired after a chat has been submitted
 - `CodeCompanionChatDone` - Fired after a chat has received the response
+- `CodeCompanionChatTurnEnded` - Fired once when a turn hands the chat back to the user, however it ended: a finished reply (just before `CodeCompanionChatDone`), tools that finish without auto-submitting (e.g. a rejected tool), or a stop. The data payload carries `status`, the turn's status (`cancelling` after a stop)
 - `CodeCompanionChatCompacting` - Fired after the chat begins compacting messages to reduce token usage
 - `CodeCompanionChatStopped` - Fired after a chat has been stopped
 - `CodeCompanionChatCleared` - Fired after a chat has been cleared

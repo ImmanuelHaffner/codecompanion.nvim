@@ -2042,6 +2042,14 @@ function Chat:ready_for_input(opts)
 
   self:update_metadata()
 
+  -- FORK(turn-ended): every turn that hands the chat back to the user ends here, also one whose tools finish
+  -- without auto-submitting (a rejected tool), which never reaches `Chat:finish` and so fires no `ChatDone`.
+  -- Keyed on `_is_turn_active`, so a stop that ends the turn through both the tools' reset and `Chat:done`
+  -- announces it once. The status is read before `reset` clears it.
+  local turn_ended = not opts.auto_submit and self._is_turn_active
+  local status = self.status
+  -- /FORK(turn-ended)
+
   -- If we're automatically responding to a tool output, we need to leave some
   -- space for the LLM's response so we can then display the user prompt again
   if opts.auto_submit then
@@ -2054,6 +2062,12 @@ function Chat:ready_for_input(opts)
 
   log:info("Chat request finished")
   self:reset()
+
+  -- FORK(turn-ended)
+  if turn_ended then
+    utils.fire("ChatTurnEnded", { bufnr = self.bufnr, id = self.id, status = status })
+  end
+  -- /FORK(turn-ended)
 end
 
 ---When a request has finished, reset the chat buffer
