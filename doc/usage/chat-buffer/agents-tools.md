@@ -258,9 +258,9 @@ If you're using the _Anthropic_ adapter, then this tool will act as its client i
 The tool has the following commands that an LLM can use:
 
 - **view** - Lists the contents in the `/memories` directory or displays file content with optional line ranges
-- **create** - Creates a new file or overwrites an existing file with specified content
-- **str_replace** - Replaces the first exact match of text in a file with new text
-- **insert** - Inserts text at a specific line number in a file
+- **create** - Creates a new file with specified content. It never overwrites: an existing file has to be edited with `str_replace` or `insert`
+- **str_replace** - Replaces an exact match of text in a file with new text, failing unless the match is unique
+- **insert** - Inserts text as new lines after a specific line number in a file, or at the top for line 0
 - **delete** - Removes a file or recursively deletes a directory and all its contents
 - **rename** - Moves or renames a file or directory to a new path
 

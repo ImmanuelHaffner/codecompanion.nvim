@@ -161,6 +161,11 @@ local function view(path, view_range, whitelist, root)
 
   local start_line = view_range and view_range[1] or 1
   local end_line = view_range and view_range[2] or #lines
+  -- FORK(memory-no-clobber): a negative end reads to the end, as the schema documents for -1
+  if end_line < 0 then
+    end_line = #lines
+  end
+  -- /FORK(memory-no-clobber)
 
   -- Validate line range
   if start_line < 1 then
@@ -191,7 +196,7 @@ local function view(path, view_range, whitelist, root)
 end
 
 -- FORK(memory-cwd): pass the chat's root on
----Create or overwrite a file with content
+---Create a new file with content, refusing a path that already exists
 ---@param path string The file path to create
 ---@param file_text string The content to write
 ---@param whitelist? { path: string, as: string }[]
@@ -208,10 +213,23 @@ local function create(path, file_text, whitelist, root)
     error(err)
   end
 
-  local create_file = file_utils.write_to_path(normalized_path, file_text or "")
-  if not create_file then
+  -- FORK(memory-no-clobber): never replace an existing memory. "wx" refuses atomically, so nothing can land
+  -- between a check and the write
+  local fd, _, code = vim.uv.fs_open(normalized_path, "wx", 420) -- 0644
+  if not fd then
+    if code == "EEXIST" then
+      error(fmt("%s already exists. To change it, view it and edit it with str_replace or insert", path))
+    end
     error(fmt("Failed to create file: %s", path))
   end
+  local written = vim.uv.fs_write(fd, file_text or "", 0)
+  vim.uv.fs_close(fd)
+  if not written then
+    -- A half-written file would make every retry fail as already existing
+    vim.uv.fs_unlink(normalized_path)
+    error(fmt("Failed to create file: %s", path))
+  end
+  -- /FORK(memory-no-clobber)
 end
 
 -- FORK(memory-cwd): pass the chat's root on
@@ -238,6 +256,13 @@ local function str_replace(path, old_str, new_str, whitelist, root)
   if not content:find(old_str, 1, true) then
     error(fmt("String not found in file: %s", old_str))
   end
+
+  -- FORK(memory-no-clobber): an ambiguous old_str fails, as the schema promises, instead of editing the first match
+  local first_match = content:find(old_str, 1, true)
+  if content:find(old_str, first_match + 1, true) then
+    error(fmt("old_str must be unique, but appears more than once in %s. Include more surrounding text", path))
+  end
+  -- /FORK(memory-no-clobber)
 
   -- Escape the old string for pattern matching and the new string for replacement
   -- We use plain text find above, but need to escape for gsub
@@ -274,11 +299,20 @@ local function insert(path, insert_line, insert_text, whitelist, root)
   if not lines then
     error(read_err)
   end
-  if insert_line < 1 or insert_line > #lines + 1 then
-    error(fmt("Invalid line number %d for file with %d lines", insert_line, #lines))
+  -- FORK(memory-no-clobber): insert_line N places the text after line N and 0 at the top, as the schema documents.
+  -- A file ending in a newline splits into a last, empty element that is not a line of its own
+  local line_count = lines[#lines] == "" and #lines - 1 or #lines
+  if insert_line < 0 or insert_line > line_count then
+    error(fmt("Invalid line number %d for file with %d lines", insert_line, line_count))
   end
 
-  table.insert(lines, insert_line, insert_text)
+  -- The text always forms lines of its own, so a trailing newline ends its last line rather than adding one
+  local new_lines = vim.split((insert_text:gsub("\n$", "")), "\n", { plain = true })
+  for offset, line in ipairs(new_lines) do
+    table.insert(lines, insert_line + offset, line)
+  end
+  -- /FORK(memory-no-clobber)
+
   local new_content = table.concat(lines, "\n")
   file_utils.write_to_path(normalized_path, new_content)
 end
@@ -488,7 +522,9 @@ return {
     type = "function",
     ["function"] = {
       name = "memory",
-      description = "Tool for reading, writing, and managing files in a memory system that lives under /memories. This system records your own memory and persists between conversations. What it already contains has been listed for you, so you do not need to explore the directory to find out. This tool can only change files under /memories. This is your memory, you are free to structure this directory as you see fit.\n* The view command supports the following cases:\n  - Directories: Lists files and directories up to 2 levels deep, ignoring hidden items and node_modules\n  - Image files (.jpg, .jpeg, or .png): Displays the image visually\n  - Text files: Displays numbered lines. Lines are determined from Python's .splitlines() method, which recognizes all standard line breaks. If the file contains more than 16000 characters, the output will be truncated.\n* The create command creates or overwrites text files with the content specified in the file_text parameter.\n* The str_replace command replaces text in a file. Requires an exact, unique match of old_str (whitespace sensitive)\n  - Will fail if old_str doesn't exist or appears multiple times\n  - Omitting new_str deletes the matched text\n* The insert command inserts the text insert_text at the line insert_line.\n* The delete command deletes a file or directory (including all contents if a directory).\n* The rename command renames a file or directory. Both old_path and new_path must be provided.\n* All operations are restricted to files and directories within /memories.\n* You cannot delete or rename /memories itself, only its contents.\n* Note: when editing your memory folder, always try to keep the content up-to-date, coherent and organized. You can rename or delete files that are no longer relevant. Do not create new files unless necessary.",
+      -- FORK(memory-no-clobber): create never overwrites, and every command is described as it behaves
+      description = "Tool for reading, writing, and managing files in a memory system that lives under /memories. This system records your own memory and persists between conversations. What it already contains has been listed for you, so you do not need to explore the directory to find out. This tool can only change files under /memories. This is your memory, you are free to structure this directory as you see fit.\n* The view command supports the following cases:\n  - Directories: Lists files and directories up to 2 levels deep, ignoring hidden items and node_modules\n  - Text files: Displays the file's content, lines separated by \\n. If the content is longer than 16000 characters, the output will be truncated; read the rest with view_range.\n* The create command creates a NEW text file with the content specified in the file_text parameter. It refuses a path that already exists: to change an existing file, view it and edit it with str_replace or insert. Never delete a file in order to recreate it with new content.\n* The str_replace command replaces text in a file. Requires an exact, unique match of old_str (whitespace sensitive)\n  - Will fail if old_str doesn't exist or appears multiple times\n  - Omitting new_str deletes the matched text\n* The insert command inserts the text insert_text as new lines after line insert_line.\n* The delete command deletes a file or directory (including all contents if a directory).\n* The rename command renames a file or directory. Both old_path and new_path must be provided.\n* All operations are restricted to files and directories within /memories.\n* You cannot delete or rename /memories itself, only its contents.\n* Note: when editing your memory folder, always try to keep the content up-to-date, coherent and organized. You can rename or delete files that are no longer relevant. Do not create new files unless necessary.",
+      -- /FORK(memory-no-clobber)
       parameters = {
         type = "object",
         properties = {
@@ -508,7 +544,9 @@ return {
           },
           file_text = {
             type = "string",
-            description = "Required for create command. Contains the complete text content to write to the file.",
+            -- FORK(memory-no-clobber): create never overwrites
+            description = "Required for create command. Contains the complete text content of the new file.",
+            -- /FORK(memory-no-clobber)
           },
           old_str = {
             type = "string",
@@ -520,11 +558,15 @@ return {
           },
           insert_line = {
             type = "integer",
-            description = "Required parameter of insert command with line position for insertion: 0 places text at the beginning of the file, N places text after line N, and using the total number of lines in the file places text at the end. Lines in a file are determined using Python's .splitlines() method, which recognizes all standard line breaks.",
+            -- FORK(memory-no-clobber): lines are split on \n, not by Python's splitlines
+            description = "Required parameter of insert command with line position for insertion: 0 places text at the beginning of the file, N places text after line N, and using the total number of lines in the file places text at the end. Lines are separated by \\n.",
+            -- /FORK(memory-no-clobber)
           },
           insert_text = {
             type = "string",
-            description = "Required parameter of insert command, containing the text to insert. Must end with a newline character for the new text to appear on a separate line from any existing text that follows the insertion point.",
+            -- FORK(memory-no-clobber): the text always forms lines of its own
+            description = "Required parameter of insert command, containing the text to insert. It always becomes one or more whole lines of its own; a trailing newline is optional.",
+            -- /FORK(memory-no-clobber)
           },
           old_path = {
             type = "string",

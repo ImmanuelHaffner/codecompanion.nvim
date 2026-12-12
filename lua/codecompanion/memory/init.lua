@@ -178,7 +178,9 @@ function M.get_prompt(chat)
     "- If no name matches, say that you have no memory on that topic instead of opening files to find out.",
     "- Save important decisions, summaries and insights from the conversation as new memories.",
     "- Name a memory so that the file name alone says what it holds: `parallel-sub-agents.md`, not `notes.md`. Rename any memory whose name fails that test.",
-    "- Prefer updating an existing memory over creating a new one, unless the topic is new.",
+    -- FORK(memory-no-clobber): an update is an edit of what you read, never a rewrite from memory
+    "- Prefer updating an existing memory over creating a new one, unless the topic is new. To update one, view it first, then edit it with `str_replace` or `insert`; `create` refuses a memory that already exists.",
+    -- /FORK(memory-no-clobber)
     "- Say which memory you drew on when you continue or summarise an earlier conversation.",
   })
 

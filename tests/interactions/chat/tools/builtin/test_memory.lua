@@ -201,6 +201,21 @@ T["view"]["can view file content with line range"] = function()
   h.eq(output.data, "Line 2\nLine 3\nLine 4")
 end
 
+-- FORK(memory-no-clobber): the schema documents -1 as the end of the file
+T["view"]["reads to the end of the file for an end of -1"] = function()
+  child.lua([[
+    vim.fn.writefile({"Line 1", "Line 2", "Line 3"}, vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "test.txt"))
+
+    local builtin = require("codecompanion.interactions.chat.tools.builtin.memory")
+    _G.result = builtin.cmds[1](builtin, { command = "view", path = "/memories/test.txt", view_range = { 2, -1 } })
+  ]])
+
+  local output = child.lua_get("_G.result")
+  h.eq(output.status, "success")
+  h.eq(output.data, "Line 2\nLine 3\n")
+end
+-- /FORK(memory-no-clobber)
+
 T["view"]["rejects path outside memory directory"] = function()
   child.lua([[
     local tool_call = {
@@ -372,40 +387,35 @@ T["create"]["can create a file in a subdirectory"] = function()
   h.eq(content, { "Nested content" })
 end
 
-T["create"]["can overwrite an existing file"] = function()
+-- FORK(memory-no-clobber): create never replaces an existing memory
+T["create"]["DOES NOT overwrite an existing file"] = function()
   child.lua([[
-    -- Create initial file
     local file_path = vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "existing.txt")
     vim.fn.writefile({"Old content"}, file_path)
 
-    local tool_call = {
-      id = "test_call_11",
-      type = "function",
-      ["function"] = {
-        name = "memory",
-        arguments = vim.json.encode({
-          command = "create",
-          path = "/memories/existing.txt",
-          file_text = "New content"
-        })
-      },
-    }
+    local builtin = require("codecompanion.interactions.chat.tools.builtin.memory")
+    _G.result = builtin.cmds[1](builtin, { command = "create", path = "/memories/existing.txt", file_text = "New content" })
+  ]])
+
+  local output = child.lua_get("_G.result")
+  h.eq(output.status, "error")
+  h.expect_match(output.data, "/memories/existing.txt already exists")
+  h.expect_contains("str_replace", output.data)
+  h.eq(child.lua_get([[vim.fn.readfile(vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "existing.txt"))]]), { "Old content" })
+end
+
+T["create"]["DOES NOT overwrite an existing empty file"] = function()
+  child.lua([[
+    vim.fn.writefile({}, vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "empty.txt"))
 
     local builtin = require("codecompanion.interactions.chat.tools.builtin.memory")
-    local args = vim.json.decode(tool_call["function"].arguments)
-    _G.result = builtin.cmds[1](builtin, args)
+    _G.result = builtin.cmds[1](builtin, { command = "create", path = "/memories/empty.txt", file_text = "New content" })
   ]])
 
-  local output = child.lua("return _G.result")
-  h.eq(output.status, "success")
-
-  -- Verify file was overwritten
-  local content = child.lua([[
-    local file_path = vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "existing.txt")
-    return vim.fn.readfile(file_path)
-  ]])
-  h.eq(content, { "New content" })
+  h.eq(child.lua_get("_G.result.status"), "error")
+  h.eq(child.lua_get([[vim.fn.readfile(vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "empty.txt"))]]), {})
 end
+-- /FORK(memory-no-clobber)
 
 T["create"]["can create an empty file"] = function()
   child.lua([[
@@ -527,41 +537,37 @@ T["str_replace"]["can replace text in a file"] = function()
   h.eq(content, { "Goodbye World", "This is a test" })
 end
 
-T["str_replace"]["replaces only first occurrence"] = function()
+-- FORK(memory-no-clobber): an ambiguous old_str fails instead of editing the first match
+T["str_replace"]["fails when old_str is not unique"] = function()
   child.lua([[
-    -- Create a file with duplicate content
     local file_path = vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "duplicate.txt")
     vim.fn.writefile({"foo bar foo", "foo baz"}, file_path)
 
-    local tool_call = {
-      id = "test_call_16",
-      type = "function",
-      ["function"] = {
-        name = "memory",
-        arguments = vim.json.encode({
-          command = "str_replace",
-          path = "/memories/duplicate.txt",
-          old_str = "foo",
-          new_str = "bar"
-        })
-      },
-    }
+    local builtin = require("codecompanion.interactions.chat.tools.builtin.memory")
+    _G.result = builtin.cmds[1](builtin, { command = "str_replace", path = "/memories/duplicate.txt", old_str = "foo", new_str = "bar" })
+  ]])
+
+  local output = child.lua_get("_G.result")
+  h.eq(output.status, "error")
+  h.expect_match(output.data, "appears more than once")
+  h.eq(
+    child.lua_get([[vim.fn.readfile(vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "duplicate.txt"))]]),
+    { "foo bar foo", "foo baz" }
+  )
+end
+
+T["str_replace"]["fails when old_str overlaps another occurrence of itself"] = function()
+  child.lua([[
+    local file_path = vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "overlap.txt")
+    vim.fn.writefile({"aaa"}, file_path)
 
     local builtin = require("codecompanion.interactions.chat.tools.builtin.memory")
-    local args = vim.json.decode(tool_call["function"].arguments)
-    _G.result = builtin.cmds[1](builtin, args)
+    _G.result = builtin.cmds[1](builtin, { command = "str_replace", path = "/memories/overlap.txt", old_str = "aa", new_str = "b" })
   ]])
 
-  local output = child.lua("return _G.result")
-  h.eq(output.status, "success")
-
-  -- Verify only first occurrence was replaced
-  local content = child.lua([[
-    local file_path = vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "duplicate.txt")
-    return vim.fn.readfile(file_path)
-  ]])
-  h.eq(content, { "bar bar foo", "foo baz" })
+  h.eq(child.lua_get("_G.result.status"), "error")
 end
+-- /FORK(memory-no-clobber)
 
 T["str_replace"]["can replace multiline text"] = function()
   child.lua([[
@@ -745,6 +751,7 @@ T["str_replace"]["rejects path outside memory directory"] = function()
   h.expect_match(output.data, "Path must start with one of: /memories")
 end
 
+-- FORK(memory-no-clobber): insert_line N inserts after line N, so these cases pass N - 1 where upstream passed N
 T["insert"] = new_set()
 
 T["insert"]["can insert text at beginning"] = function()
@@ -761,7 +768,7 @@ T["insert"]["can insert text at beginning"] = function()
         arguments = vim.json.encode({
           command = "insert",
           path = "/memories/insert_test.txt",
-          insert_line = 1,
+          insert_line = 0,
           insert_text = "Line 1"
         })
       },
@@ -798,7 +805,7 @@ T["insert"]["can insert text in middle"] = function()
         arguments = vim.json.encode({
           command = "insert",
           path = "/memories/middle.txt",
-          insert_line = 2,
+          insert_line = 1,
           insert_text = "Line 2"
         })
       },
@@ -833,7 +840,7 @@ T["insert"]["can insert text at end"] = function()
         arguments = vim.json.encode({
           command = "insert",
           path = "/memories/end.txt",
-          insert_line = 3,
+          insert_line = 2,
           insert_text = "Line 3"
         })
       },
@@ -868,7 +875,7 @@ T["insert"]["can insert into empty file"] = function()
         arguments = vim.json.encode({
           command = "insert",
           path = "/memories/empty_insert.txt",
-          insert_line = 1,
+          insert_line = 0,
           insert_text = "First line"
         })
       },
@@ -903,7 +910,7 @@ T["insert"]["can insert multiline text"] = function()
         arguments = vim.json.encode({
           command = "insert",
           path = "/memories/multiline_insert.txt",
-          insert_line = 2,
+          insert_line = 1,
           insert_text = "Line 2\nLine 3"
         })
       },
@@ -924,6 +931,23 @@ T["insert"]["can insert multiline text"] = function()
   h.eq(content, { "Line 1", "Line 2", "Line 3" })
 end
 
+-- FORK(memory-no-clobber): the text always forms whole lines
+T["insert"]["DOES NOT add a blank line for a trailing newline in the text"] = function()
+  child.lua([[
+    vim.fn.writefile({"Line 1", "Line 3"}, vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "trailing.txt"))
+
+    local builtin = require("codecompanion.interactions.chat.tools.builtin.memory")
+    _G.result = builtin.cmds[1](builtin, { command = "insert", path = "/memories/trailing.txt", insert_line = 1, insert_text = "Line 2\n" })
+  ]])
+
+  h.eq(child.lua_get("_G.result.status"), "success")
+  h.eq(
+    child.lua_get([[vim.fn.readfile(vim.fs.joinpath(_G.MEMORY_DIR_ABSOLUTE, "trailing.txt"))]]),
+    { "Line 1", "Line 2", "Line 3" }
+  )
+end
+-- /FORK(memory-no-clobber)
+
 T["insert"]["fails with invalid line number (too low)"] = function()
   child.lua([[
     -- Create a file
@@ -938,7 +962,7 @@ T["insert"]["fails with invalid line number (too low)"] = function()
         arguments = vim.json.encode({
           command = "insert",
           path = "/memories/invalid_low.txt",
-          insert_line = 0,
+          insert_line = -1,
           insert_text = "Should fail"
         })
       },
