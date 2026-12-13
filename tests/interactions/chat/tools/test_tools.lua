@@ -215,6 +215,34 @@ T["Tools"][":execute"]["a malformed response from the LLM is handled"] = functio
   h.expect_starts_with("You made an error in calling the weather tool:", output)
 end
 
+T["Tools"][":execute"]["a malformed tool call is stored with empty arguments, so later requests can send it"] = function()
+  child.lua([[
+    local tools = {
+      {
+        id = "call_truncated",
+        type = "function",
+        ["function"] = {
+          name = "weather",
+          -- Cut off mid-object, as a response that hits its token limit leaves it
+          arguments = '{\"location\": \"London',
+        },
+      },
+    }
+    -- A copy, so the history is repaired by the call's id rather than through a shared table
+    _G.chat:add_message({ role = "llm", tool_calls = vim.deepcopy(tools) }, { visible = false })
+
+    _G.tools:execute(_G.chat, tools)
+
+    for _, msg in ipairs(_G.chat.messages) do
+      if msg.tools and msg.tools.calls then
+        _G.stored_arguments = msg.tools.calls[1]["function"].arguments
+      end
+    end
+  ]])
+
+  h.eq("{}", child.lua_get([[_G.stored_arguments]]))
+end
+
 T["Tools"][":execute"]["a malformed tool call doesn't discard the other tool calls"] = function()
   child.lua([[
     local tools = {

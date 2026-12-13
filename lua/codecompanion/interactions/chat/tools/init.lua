@@ -84,6 +84,24 @@ function Tools:_handle_tool_error(tool, error_message)
   self.chat:add_tool_output(tool_call, string.format("Tool `%s` not found. %s", name, available_tools_msg), "")
 end
 
+---Replace a call's undecodable arguments with an empty object, in the call and in the chat's history
+---@param tool_call table The tool call from the LLM
+function Tools:_discard_malformed_arguments(tool_call)
+  -- The history keeps the fragment otherwise, and every adapter that decodes it to form the next request,
+  -- the whole history over again, fails on it and reports it once more
+  tool_call["function"].arguments = "{}"
+  if tool_call.id == nil then
+    return
+  end
+  for _, message in ipairs(self.chat.messages or {}) do
+    for _, call in ipairs(message.tools and message.tools.calls or {}) do
+      if call.id == tool_call.id and call["function"] then
+        call["function"].arguments = "{}"
+      end
+    end
+  end
+end
+
 ---Resolve and prepare a tool for execution
 ---@param tool table The tool call from the LLM
 ---@return table|nil The resolved tool or nil if failed
@@ -128,6 +146,7 @@ function Tools:_resolve_and_prepare_tool(tool)
       local ok, decoded = pcall(vim.json.decode, args)
       if not ok then
         log:error("Couldn't decode the tool arguments: %s", args)
+        self:_discard_malformed_arguments(tool)
         self.chat:add_tool_output(
           prepared_tool,
           string.format('You made an error in calling the %s tool: "%s"', name, decoded),
